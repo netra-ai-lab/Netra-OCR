@@ -27,8 +27,8 @@ const STRINGS = {
   "det.legacy": "Classic CV — no neural network",
   "det.tesseract": "Tesseract",
   "opt.decoder": "Decoder",
-  "dec.ar": "Autoregressive (default)",
-  "dec.blockwise": "Blockwise — same text, usually faster",
+  "dec.ar": "Autoregressive",
+  "dec.blockwise": "Blockwise (default) — same text, faster",
   "opt.submit": "Read document",
   "opt.pick": "Choose a file first.",
 

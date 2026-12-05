@@ -85,7 +85,7 @@ On KHOB (325 lines) in PyTorch:
 | Autoregressive | 1.17 | 17.60 | 1 | 1.00× |
 | **Blockwise, 4 proposed** | **1.17** | **11.35** | **2.7** | **1.55×** |
 
-The ONNX models in this repo cache the decoder's keys and values, which makes each pass cheap, so there both decoders run at about the same speed (see [Parity and speed](#parity-and-speed)).
+The ONNX models in this repo cache the decoder's keys and values, which makes each pass cheap, so the gain there is smaller: with batches of lines decoded together, blockwise is 1.58× faster in the decoder on a CUDA GPU and about the same speed on a CPU (see [Parity and speed](#parity-and-speed)).
 
 ## Try the app
 
@@ -146,7 +146,7 @@ const { text } = await recognizer.recognize(imageElement);
 Measured against the PyTorch models on `test_set/khob_eval` (325 lines) and 10 test pages, on an i7-13700KF and an RTX 3060.
 
 - **Recognizer:** text identical to PyTorch greedy decoding on 325/325 lines, on CPU and CUDA, single and batched. Per line: CPU 36.7 → about 13 ms, CUDA 23 → 12.8 ms.
-- **Blockwise:** identical text, 2.32 tokens per decoder pass. Not faster than the KV-cached greedy decoder on CPU, CUDA or WebGPU (82 vs 85 ms per line in Chrome).
+- **Blockwise:** identical text, 2.32 tokens per decoder pass, the default decoder of the `netra-ocr` package. Batches of 4 lines, 10 pages: on CUDA the decoder takes 0.124 vs 0.196 s per page (page 0.512 vs 0.588 s); on CPU 0.181 vs 0.158 s (page 1.070 vs 1.051 s). In Chrome (one line at a time) WebGPU runs 82 vs 85 ms per line.
 - **Full page pipeline:** CPU 2.18 → 1.14 s/page, GPU 1.24 → 0.70 s/page. 7 of 10 pages identical to the PyTorch pipeline, 0.43% characters different overall (the letterbox resize is Netra OCR's own float64 bilinear resize rather than OpenCV's, which moves about 1% of borderline boxes).
 - **fp16:** default on CUDA for the detectors (DocLayout 65 → 39 ms). Not used on WebGPU, where it is broken in onnxruntime-web 1.31.
 - **Browser:** WebAssembly gives the same text on 325/325 lines and detector boxes at IoU 1.0; WebGPU in Chrome gave the same text on 100/100 lines.

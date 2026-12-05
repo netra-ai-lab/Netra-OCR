@@ -78,7 +78,7 @@ def _keep_block_appearance(blocks, current: Document):
 class JobOptions:
     layout: bool = True
     detector: str = "yolo"
-    decoder: str = "ar"
+    decoder: str = "blockwise"
     include_headers_footers: bool = True
     conf: Optional[float] = None
 

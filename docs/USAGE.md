@@ -10,16 +10,16 @@ If you already have line crops from your own detector, layout engine or manual c
 from netra_ocr.recognition import recognize, recognize_batch
 
 text = recognize("line_crop.png")                                  # one crop, path or PIL.Image
-texts = recognize_batch(my_line_crops, batch_size=16)              # many crops; the model stays loaded
+texts = recognize_batch(my_line_crops, batch_size=4)               # many crops; the model stays loaded
 
-text = recognize("line_crop.png", decoder="blockwise")             # same text
+text = recognize("line_crop.png", decoder="ar")                    # same text, plain greedy
 text = recognize("line_crop.png", bundle="bundles/my-recognizer")  # your own exported model folder
 ```
 
 Command line, one image, no detection step:
 
 ```bash
-python -m netra_ocr.recognition --image line_crop.png --decoder blockwise
+python -m netra_ocr.recognition --image line_crop.png --decoder ar
 ```
 
 To bring your own detector, implement `netra_ocr.detectors.base.BaseTextDetector` (one method, `detect(image_path) -> list[DetectedLine]`) and pass its `DetectedLine.crop` values to `recognize_batch`. You don't need to register it in `DETECTOR_REGISTRY` or use `KhmerOCRPipeline` unless you want its output formatting and CLI.
@@ -31,11 +31,11 @@ To bring your own detector, implement `netra_ocr.detectors.base.BaseTextDetector
 ```python
 from netra_ocr.ocr_engine import KhmerOCRPipeline
 
-pipeline = KhmerOCRPipeline(detector="yolo", conf=0.4, decoder="blockwise")   # create once, reuse
+pipeline = KhmerOCRPipeline(detector="yolo", conf=0.4)   # create once, reuse
 result_text = pipeline.process_image(
     image_path="document.png",
     output_path="document.docx",   # the extension picks the format
-    batch_size=16,
+    batch_size=4,
     save_debug=False,
 )
 ```
@@ -47,7 +47,7 @@ netra_ocr --image scan.jpg --output result.docx --detector yolo             # Wo
 netra_ocr --image scan.jpg --output result.json --detector yolo             # text + bounding box per line
 netra_ocr --image scan.jpg --output result.txt --detector yolo --conf 0.4   # YOLO confidence threshold (default 0.25)
 netra_ocr --image scan.jpg --output result.txt --detector tesseract --batch_size 32
-netra_ocr --image scan.jpg --output result.txt --decoder blockwise          # same text
+netra_ocr --image scan.jpg --output result.txt --decoder ar                 # same text, plain greedy
 netra_ocr --image scan.jpg --output result.txt --detector yolo --debug      # per-line .txt and logo .png in debug_<name>/
 ```
 
@@ -131,8 +131,8 @@ Both decoders share one model and vocabulary, so switching never changes the tex
 
 | Decoder | Model folder | Notes |
 | :--- | :--- | :--- |
-| `ar` (default) | `recognition/` | Greedy autoregressive decoding, one token per step, with a key/value cache so each step only runs the new token. |
-| `blockwise` | `recognition-blockwise/` | [Stern et al. 2018](https://arxiv.org/abs/1811.03115) blockwise parallel decoding: proposes several tokens per step (2.3 on average) and verifies them against the same decoder, so the output equals `ar`. With the cached decoder, steps are already cheap, so it isn't faster on a CPU, a CUDA GPU or WebGPU. |
+| `blockwise` (default) | `recognition-blockwise/` | [Stern et al. 2018](https://arxiv.org/abs/1811.03115) blockwise parallel decoding: proposes several tokens per step (2.3 on average) and verifies them against the same decoder, so the output equals `ar`. A batch of lines is decoded together. On a CUDA GPU the decoder is 1.58× faster than `ar` (pages 0.588 → 0.512 s); on a CPU it is about 2% slower per page. |
+| `ar` | `recognition/` | Greedy autoregressive decoding, one token per step, with a key/value cache so each step only runs the new token. |
 
 ### Models and devices
 
@@ -158,8 +158,8 @@ Raw decoder output is cleaned of common gibberish: control and replacement chara
 | `conf` | `float` | `0.25` | YOLO confidence threshold. Only for `detector="yolo"`. |
 | `pad` | `int` | `None` (auto) | Pixels added around each box. For `yolo` and `legacy`. |
 | `output_path` | `str` | `None` | Destination file; the extension picks `.txt`, `.md`, `.json` or `.docx`. |
-| `decoder` | `str` | `ar` | `ar` or `blockwise` (same text, usually faster). |
-| `batch_size` | `int` | `16` | Text lines per recognition batch. |
+| `decoder` | `str` | `blockwise` | `blockwise` or `ar` (same text). |
+| `batch_size` | `int` | `4` | Text lines decoded together. Larger batches wait for their longest line. |
 | `save_debug` | `bool` | `False` | Write per-segment `.txt` and logo `.png` files to `debug_<name>/`. |
 
 ## 3. Web app and REST API
@@ -193,7 +193,7 @@ curl -OJ "http://localhost:8000/v1/jobs/<id>/export?format=docx&layout=reflow"  
 | `NETRA_API_KEY` | *(unset)* | Require `X-API-Key` / `Authorization: Bearer` on `/v1/*`. Set it before exposing the port beyond your machine. |
 | `NETRA_MAX_UPLOAD_MB` / `NETRA_MAX_PDF_PAGES` | `50` / `100` | Upload limits. |
 | `NETRA_JOB_TTL_HOURS` | `24` | Documents and their edits are deleted this long after the last change. |
-| `NETRA_DETECTOR` / `NETRA_DECODER` | `yolo` / `ar` | Defaults for new uploads. |
+| `NETRA_DETECTOR` / `NETRA_DECODER` | `yolo` / `blockwise` | Defaults for new uploads. |
 | `NETRA_DEVICE` / `NETRA_BUNDLES` | `auto` / *(unset)* | See [Models and devices](#models-and-devices). |
 
 **Building the image yourself.** Run `docker compose up --build`. The build ends with a smoke test that runs the line detector with and without layout analysis, both decoders, PDF input and every export format, so a broken image fails to build instead of failing on your first upload. The image has only the default `yolo` detector; the web app offers whichever detectors are installed (`/v1/info` lists them), so to add `legacy` or `tesseract`, install their extras (and the Tesseract binary) in your own image.

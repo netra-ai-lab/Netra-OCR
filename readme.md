@@ -47,7 +47,7 @@ This repository presents Netra-OCR, a **19M-parameter** text-line recognizer for
 2. The chunks' tokens are merged into one sequence and smoothed across the chunk seams by a **bidirectional LSTM**.
 3. A Transformer decoder writes the text. English is tokenised by character, and Khmer by a mix of characters and **character clusters**.
 
-On the public KHOB benchmark, Netra-OCR reaches **0.96% CER**, against 5.12% for Tesseract 5, the next best. On phone photos of legal documents it reaches **5.31%**, against 41.78% for Tesseract. An optional blockwise parallel decoder gives the same output **1.55× faster** in PyTorch.
+On the public KHOB benchmark, Netra-OCR reaches **0.96% CER**, against 5.12% for Tesseract 5, the next best. On phone photos of legal documents it reaches **5.31%**, against 41.78% for Tesseract. Its default blockwise parallel decoder gives the same output as greedy decoding, **1.55× faster** in PyTorch.
 
 Around the model, the package adds text-line and layout detection, PDF input, and a browser editor that rebuilds each page as it looked (pictures, seals, columns, alignment and font sizes) with Word export, and ships as one Docker image.
 
@@ -102,7 +102,7 @@ KHOB is cropped into lines from the [Khmer OCR Benchmark](https://github.com/EKY
 
 **Across chunks.** The tokens of all chunks are concatenated with a second, line-level positional embedding. A **bidirectional LSTM** then carries context across each seam, so a character split between two chunks reads the same from both sides. [docs/ARCHITECTURE.md](https://github.com/netra-ai-lab/Netra-OCR/blob/master/docs/ARCHITECTURE.md) explains each module.
 
-**Blockwise parallel decoding.** The optional `blockwise` decoder ([Stern et al., 2018](https://arxiv.org/abs/1811.03115)) adds a small proposal head to the frozen decoder, so one step can write several tokens instead of one.
+**Blockwise parallel decoding.** The default `blockwise` decoder ([Stern et al., 2018](https://arxiv.org/abs/1811.03115)) adds a small proposal head to the frozen decoder, so one step can write several tokens instead of one.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/netra-ai-lab/Netra-OCR/master/assets/blockwise_decoding.png" width="900" alt="One step of blockwise parallel decoding: the head guesses 4 tokens, the decoder's own choice matches the first two and differs at the third, so the two matches plus the decoder's token are kept" />
@@ -117,7 +117,7 @@ Speed on KHOB (325 lines), same PyTorch model, greedy decoding:
 | Autoregressive | 1.17 | 84.9 | 17.60 | 56.8 | 1 | 1.00× |
 | **Blockwise, 4 proposed** | **1.17** | **84.9** | **11.35** | **88.1** | **2.7** | **1.55×** |
 
-The decoder runs about 2.7× fewer passes; the end-to-end gain is smaller because the encoder costs the same ([docs/RESULTS.md](https://github.com/netra-ai-lab/Netra-OCR/blob/master/docs/RESULTS.md)). The package's ONNX models cache the decoder's keys and values, which makes each pass cheap, so there both decoders run at the same speed (about 13 ms per line on CPU or CUDA).
+The decoder runs about 2.7× fewer passes; the end-to-end gain is smaller because the encoder costs the same ([docs/RESULTS.md](https://github.com/netra-ai-lab/Netra-OCR/blob/master/docs/RESULTS.md)). The package's ONNX models cache the decoder's keys and values, which makes each pass cheap, so the gain there is smaller: decoding batches of lines together, blockwise makes the decoder 1.58× faster on a CUDA GPU (pages 0.588 → 0.512 s) and runs at about the same speed as greedy on a CPU.
 
 | Feature | Detail |
 | :--- | :--- |
@@ -224,7 +224,7 @@ Every model runs on [ONNX Runtime](https://onnxruntime.ai) (the `cpu` or `gpu` e
 from netra_ocr.recognition import recognize, recognize_batch
 
 text = recognize("line_crop.png")                              # one crop
-texts = recognize_batch(my_line_crops, batch_size=16)          # many crops, model stays loaded
+texts = recognize_batch(my_line_crops, batch_size=4)           # many crops, model stays loaded
 ```
 
 **Python, a whole page.** `KhmerOCRPipeline` detects the lines, reads them and writes the result; the output file's extension picks the format.
@@ -232,7 +232,7 @@ texts = recognize_batch(my_line_crops, batch_size=16)          # many crops, mod
 ```python
 from netra_ocr.ocr_engine import KhmerOCRPipeline
 
-pipeline = KhmerOCRPipeline(detector="yolo", decoder="blockwise")   # create once, reuse
+pipeline = KhmerOCRPipeline(detector="yolo")   # create once, reuse; decoder="blockwise" by default
 text = pipeline.process_image(image_path="document.png", output_path="document.docx")
 ```
 

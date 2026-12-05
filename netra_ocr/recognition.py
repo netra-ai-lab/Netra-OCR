@@ -5,10 +5,10 @@
     text = recognize("line_crop.png")                 # a path, PIL Image or RGB array
     texts = recognize_batch([crop1, crop2, crop3])
 
-    python -m netra_ocr.recognition --image line_crop.png [--decoder blockwise]
+    python -m netra_ocr.recognition --image line_crop.png [--decoder ar]
 
-The model is ``recognition`` (decoder="ar") or ``recognition-blockwise``
-(decoder="blockwise") from ``netra_ocr.models``, downloaded once from Hugging
+The model is ``recognition-blockwise`` (decoder="blockwise", the default) or
+``recognition`` (decoder="ar") from ``netra_ocr.models``, downloaded once from Hugging
 Face. Both decode greedily and give the same text; blockwise proposes several
 tokens per decoder pass. The model code itself is in ``netra_ocr.inference``.
 """
@@ -27,16 +27,16 @@ def _recognizer(decoder: str, bundle: str | None):
     return models.load(decoder)
 
 
-def recognize(image_input, decoder: str = "ar", bundle: str | None = None) -> str:
+def recognize(image_input, decoder: str = "blockwise", bundle: str | None = None) -> str:
     """Recognize one text-line image (a path, PIL Image or RGB array).
 
-    decoder: "ar" (default) or "blockwise".
+    decoder: "blockwise" (default) or "ar"; both give the same text.
     bundle: a recognizer model folder or ``hf://`` source, instead of the default.
     """
     return _recognizer(decoder, bundle)(image_input).text
 
 
-def recognize_batch(image_list: list, batch_size: int = 16, decoder: str = "ar",
+def recognize_batch(image_list: list, batch_size: int = 4, decoder: str = "blockwise",
                     bundle: str | None = None) -> list:
     """Recognize many text-line images, ``batch_size`` lines per model call."""
     if not image_list:
@@ -47,7 +47,7 @@ def recognize_batch(image_list: list, batch_size: int = 16, decoder: str = "ar",
 def main():
     parser = argparse.ArgumentParser(description="Recognize one Khmer/English text-line image")
     parser.add_argument("--image", required=True, help="Path to a text-line image")
-    parser.add_argument("--decoder", default="ar", choices=list(models.DECODERS))
+    parser.add_argument("--decoder", default="blockwise", choices=list(models.DECODERS))
     parser.add_argument("--bundle", default=None, help="Recognizer model folder or hf:// source (default: Netra-Lab/Netra-OCR)")
     parser.add_argument("--output", help="Save the text to this file")
     args = parser.parse_args()

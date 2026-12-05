@@ -128,7 +128,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         file: UploadFile = File(..., description="PDF, JPG, PNG, TIFF, BMP or WebP"),
         layout: bool = Form(True, description="Structure the page (headings, paragraphs, tables, figures)"),
         detector: str = Form(None, description="Text-line detector: yolo | legacy | tesseract"),
-        decoder: str = Form(None, description="Recognition decoder: ar (default) | blockwise"),
+        decoder: str = Form(None, description="Recognition decoder: blockwise (default) | ar"),
         include_headers_footers: bool = Form(True),
         conf: Optional[float] = Form(None, ge=0.01, le=0.99, description="YOLO line-detector confidence"),
         wait: bool = Form(True, description="For single images, wait for the result instead of returning 202"),

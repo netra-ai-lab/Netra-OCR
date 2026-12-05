@@ -196,16 +196,23 @@ class GreedyDecoder:
 class BlockwiseDecoder(GreedyDecoder):
     """Blockwise parallel decoding (Stern et al. 2018) on top of the KV cache.
 
-    Each round feeds the last accepted token followed by the previous round's
-    proposals. The model's own next-token prediction at each of those positions
-    verifies them: proposals are accepted up to the first disagreement, then
-    the model's prediction there is appended too. Every emitted token is
-    therefore exactly what greedy decoding would emit; the proposals only decide
-    how many arrive per forward pass. The cache is trimmed back to the accepted
-    positions after each round.
+    Each round feeds the last committed token, then any tokens already verified
+    but not yet committed, then the previous round's proposals. The model's own
+    next-token prediction at each position verifies the proposals: they are
+    accepted up to the first disagreement, and the model's prediction there is
+    added too. Every emitted token is therefore exactly what greedy decoding
+    would emit; the proposals only decide how many arrive per forward pass.
 
-    ``rounds`` / ``tokens`` count forward passes and emitted tokens
-    (``tokens / rounds`` = mean accepted block size).
+    A batch is decoded together. The decoder step numbers positions from the
+    cache length, which the whole batch shares, so each round every line
+    commits the same number of tokens to the cache: the fewest any unfinished
+    line verified. A line that verified more keeps the rest as known tokens and
+    feeds them again next round (they cost input width, not extra rounds), so
+    each line still advances at its own pace. Finished lines ride along,
+    ignored, as in greedy decoding.
+
+    ``rounds`` / ``tokens`` count, per line, forward passes and tokens verified
+    by them (``tokens / rounds`` = mean accepted block size).
     """
 
     def __init__(self, block_size: int, **options):
@@ -215,52 +222,76 @@ class BlockwiseDecoder(GreedyDecoder):
         self.tokens = 0
 
     def decode(self, step, cross_k, cross_v, cross_mask: np.ndarray, sos_id: int, eos_id: int):
-        if cross_mask.shape[0] == 1:
-            return [self._decode_line(step, cross_k, cross_v, cross_mask, sos_id, eos_id)]
-        # Lines accept different numbers of tokens per round, so their caches
-        # diverge in length: decode a batch one line at a time.
-        results = []
-        for b in range(cross_mask.shape[0]):
-            length = int(np.isfinite(cross_mask[b]).sum())
-            results.append(self._decode_line(
-                step, cross_k[:, b:b + 1, :, :length], cross_v[:, b:b + 1, :, :length],
-                cross_mask[b:b + 1, :length], sos_id, eos_id))
-        return results
-
-    def _decode_line(self, step, cross_k, cross_v, cross_mask, sos_id, eos_id):
-        empty = np.zeros((self.layers, 1, self.heads, 0, self.head_dim), dtype=np.float32)
+        batch = cross_mask.shape[0]
+        empty = np.zeros((self.layers, batch, self.heads, 0, self.head_dim), dtype=np.float32)
         past_k, past_v = empty, empty
-        generated, probs, proposals = [sos_id], [], []
+        ids = [[sos_id] for _ in range(batch)]          # committed; the cache holds all but the last
+        probs = [[] for _ in range(batch)]              # one per committed token after <sos>
+        known = [[] for _ in range(batch)]              # verified, not yet committed: (token, prob)
+        proposals = [[] for _ in range(batch)]
+        finished = [None] * batch
 
-        # The cache always holds every generated token except the last one.
-        while len(generated) - 1 < self.max_len:
-            # Never feed a position past max_len - 1 (the position table's end).
-            proposals = proposals[:self.max_len - len(generated)]
-            out = step.run({"tokens": np.array([[generated[-1], *proposals]], dtype=np.int64),
-                            "past_k": past_k, "past_v": past_v,
-                            "cross_k": cross_k, "cross_v": cross_v, "cross_mask": cross_mask})
-            logits = out["logits"][0]
-            predicted = logits.argmax(axis=-1)
-            accepted = 0
-            while accepted < len(proposals) and predicted[accepted] == proposals[accepted]:
-                accepted += 1
-            new_tokens = [*proposals[:accepted], int(predicted[accepted])]
-            self.rounds += 1
-
-            cache_len = past_k.shape[3] + accepted + 1
-            past_k = out["present_k"][:, :, :, :cache_len]
-            past_v = out["present_v"][:, :, :, :cache_len]
-
-            for i, token in enumerate(new_tokens):
-                probs.append(_probability(logits[i], token))
-                self.tokens += 1
+        def finish(b, extra):
+            """Line b is done: commit ``extra`` (verified tokens), stopping at <eos> or max_len."""
+            for token, prob in extra:
+                if len(ids[b]) - 1 >= self.max_len:
+                    break
+                probs[b].append(prob)
                 if token == eos_id:
-                    return generated, probs
-                generated.append(token)
-                if len(generated) - 1 >= self.max_len:
-                    return generated, probs
-            proposals = [int(t) for t in out["proposal_ids"][0, accepted]]
-        return generated, probs
+                    break
+                ids[b].append(token)
+            finished[b] = (ids[b], probs[b])
+
+        while any(f is None for f in finished):
+            cache = past_k.shape[3]
+            # Never feed a position past max_len - 1 (the position table's end).
+            room = self.max_len - cache
+            rows = []
+            for b in range(batch):
+                if finished[b] is not None:
+                    rows.append([eos_id])
+                    continue
+                proposals[b] = proposals[b][:max(0, room - 1 - len(known[b]))]
+                rows.append([ids[b][-1], *(t for t, _ in known[b]), *proposals[b]])
+            width = max(len(r) for r in rows)
+            tokens = np.array([r + [eos_id] * (width - len(r)) for r in rows], dtype=np.int64)
+            out = step.run({"tokens": tokens, "past_k": past_k, "past_v": past_v,
+                            "cross_k": cross_k, "cross_v": cross_v, "cross_mask": cross_mask})
+            logits, predicted = out["logits"], out["logits"].argmax(axis=-1)
+
+            commit = None
+            for b in range(batch):
+                if finished[b] is not None:
+                    continue
+                start = len(known[b])                    # the first proposal's input position - 1
+                accepted = 0
+                while accepted < len(proposals[b]) and predicted[b, start + accepted] == proposals[b][accepted]:
+                    accepted += 1
+                fresh = [*proposals[b][:accepted], int(predicted[b, start + accepted])]
+                if eos_id in fresh:
+                    fresh = fresh[:fresh.index(eos_id) + 1]
+                known[b] += [(t, _probability(logits[b, start + i], t)) for i, t in enumerate(fresh)]
+                self.rounds += 1
+                self.tokens += len(fresh)
+                proposals[b] = [int(t) for t in out["proposal_ids"][b, start + accepted]]
+                total = len(ids[b]) - 1 + len(known[b])
+                if any(t == eos_id for t, _ in known[b]) or total >= self.max_len:
+                    finish(b, known[b])
+                    continue
+                commit = len(known[b]) if commit is None else min(commit, len(known[b]))
+            if commit is None:
+                break
+
+            # Input positions 0..commit-1 hold verified tokens for every unfinished line.
+            for b in range(batch):
+                if finished[b] is None:
+                    for token, prob in known[b][:commit]:
+                        ids[b].append(token)
+                        probs[b].append(prob)
+                    known[b] = known[b][commit:]
+            past_k = out["present_k"][:, :, :, :cache + commit]
+            past_v = out["present_v"][:, :, :, :cache + commit]
+        return finished
 
 
 # ── the recognizer ───────────────────────────────────────────────────────────
@@ -299,7 +330,7 @@ class Recognizer:
                                              self.vocab.sos_id, self.vocab.eos_id)
         return self._finish(ids, probs)
 
-    def batch(self, images, batch_size: int = 16) -> list[Text]:
+    def batch(self, images, batch_size: int = 4) -> list[Text]:
         """Recognize many lines, decoding up to ``batch_size`` of them together.
 
         Each line is encoded on its own (its encoder sequence length depends on

@@ -33,7 +33,7 @@ page.save(png, "PNG")
 pdf = io.BytesIO()
 page.save(pdf, "PDF")
 
-for layout, decoder in [(True, "ar"), (False, "blockwise")]:
+for layout, decoder in [(True, "blockwise"), (False, "ar")]:
     pipe = KhmerOCRPipeline(layout=layout, decoder=decoder)
     doc = pipe.process_document(png.getvalue())
     assert doc.blocks, f"layout={layout}/{decoder}: no blocks"

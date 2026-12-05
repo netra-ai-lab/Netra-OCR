@@ -63,7 +63,7 @@ export function renderHome(root, info) {
   const detector = h("select", { id: "opt-detector" },
     (info?.detectors || ["yolo"]).map((d) => h("option", { value: d }, t(`det.${d}`))));
   const decoder = h("select", { id: "opt-decoder" },
-    ["ar", "blockwise"].map((d) => h("option", { value: d }, t(`dec.${d}`))));
+    ["blockwise", "ar"].map((d) => h("option", { value: d }, t(`dec.${d}`))));
   if (info?.defaults) {
     detector.value = info.defaults.detector;
     decoder.value = info.defaults.decoder;

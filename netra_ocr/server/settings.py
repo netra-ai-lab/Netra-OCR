@@ -29,7 +29,7 @@ class Settings:
     # port can use it. Set it before exposing an instance beyond your machine.
     api_key: str | None = field(default_factory=lambda: os.environ.get("NETRA_API_KEY") or None)
     default_detector: str = field(default_factory=lambda: os.environ.get("NETRA_DETECTOR", "yolo"))
-    default_decoder: str = field(default_factory=lambda: os.environ.get("NETRA_DECODER", "ar"))
+    default_decoder: str = field(default_factory=lambda: os.environ.get("NETRA_DECODER", "blockwise"))
     # Load models at startup so the first request isn't slow.
     warmup: bool = field(default_factory=lambda: _env_bool("NETRA_WARMUP", True))
     # Seconds POST /v1/ocr waits for a single image before answering 202.

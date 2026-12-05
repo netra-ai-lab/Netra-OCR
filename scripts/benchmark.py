@@ -20,7 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pages", type=Path, default=Path("test_images"), help="Folder of page images or PDFs")
     parser.add_argument("--device", help="cpu, cuda, ... (default: NETRA_DEVICE, else auto)")
-    parser.add_argument("--decoder", default="ar", choices=["ar", "blockwise"])
+    parser.add_argument("--decoder", default="blockwise", choices=["ar", "blockwise"])
     parser.add_argument("--no-layout", action="store_true", help="Lines only, no layout model")
     parser.add_argument("--repeat", type=int, default=1, help="Passes over the pages")
     args = parser.parse_args()

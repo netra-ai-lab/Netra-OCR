@@ -126,6 +126,56 @@ def test_blockwise_decoding_matches_greedy():
     assert ids == target[:5]                           # stops at max_len tokens, like greedy
 
 
+class _HonestBatchStep:
+    """Fake decoder_step for a batch. The cache stores the token ids it was fed,
+    so the 'model' can see its whole prefix: it predicts ``targets[b][pos + 1]``
+    only while every token so far is right (else junk token 13), like a real
+    model that has been fed a wrong token. Proposals are right except at
+    positions in ``wrong[b]``."""
+
+    def __init__(self, targets, block_size, wrong):
+        self.targets, self.block_size, self.wrong, self.vocab = targets, block_size, wrong, 16
+
+    def run(self, inputs, keep=()):
+        tokens, past = inputs["tokens"], inputs["past_k"]
+        B, n = tokens.shape
+        P = past.shape[3]
+        seen = np.concatenate([past[0, :, 0, :, 0], tokens.astype(np.float32)], axis=1)
+        logits = np.zeros((B, n, self.vocab), np.float32)
+        proposals = np.zeros((B, n, self.block_size - 1), np.int64)
+        for b, target in enumerate(self.targets):
+            for i in range(n):
+                pos = P + i
+                prefix_ok = all(pos2 < len(target) and seen[b, pos2] == target[pos2] for pos2 in range(pos + 1))
+                logits[b, i, target[min(pos + 1, len(target) - 1)] if prefix_ok else 13] = 5.0
+                for j in range(self.block_size - 1):
+                    k = min(pos + 2 + j, len(target) - 1)
+                    proposals[b, i, j] = 9 if pos in self.wrong[b] else target[k]
+        present = np.zeros((1, B, 1, P + n, 1), np.float32)
+        present[0, :, 0, :, 0] = seen
+        return {"logits": logits, "present_k": present, "present_v": present, "proposal_ids": proposals}
+
+
+def test_blockwise_batch_matches_greedy_per_line():
+    targets = [[1, 4, 5, 6, 7, 8, 10, 11, 12, 2], [1, 3, 2], [1, 5, 5, 5, 6, 6, 6, 7, 7, 7, 8, 8, 2],
+               [1, 2], [1, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]]
+    wrong = [(0, 3), (), (1, 2, 3, 4, 5, 6, 7), (), (2,)]
+    args = dict(layers=1, heads=1, head_dim=1, max_len=50)
+    mask = np.zeros((len(targets), 3), np.float32)
+    decoder = BlockwiseDecoder(block_size=4, **args)
+    got = decoder.decode(_HonestBatchStep(targets, 4, wrong), None, None, mask, 1, 2)
+    for b, target in enumerate(targets):
+        alone = BlockwiseDecoder(block_size=4, **args).decode(
+            _HonestBatchStep([target], 4, [wrong[b]]), None, None, mask[:1], 1, 2)[0]
+        assert got[b][0] == alone[0] == target[:-1]
+        np.testing.assert_allclose(got[b][1], alone[1])
+        assert len(got[b][1]) == len(target) - 1      # one probability per token incl. <eos>
+    capped = BlockwiseDecoder(block_size=4, **{**args, "max_len": 4}).decode(
+        _HonestBatchStep(targets, 4, wrong), None, None, mask, 1, 2)
+    for (ids, _), target in zip(capped, targets):
+        assert ids == target[:min(5, len(target) - 1)]
+
+
 def test_variants_and_paths(tmp_path):
     root = write_model(tmp_path / "m", {"fp16": {"graphs": {"encoder": "encoder.fp16.onnx"},
                                                  "devices": ["cuda", "tensorrt"]}})

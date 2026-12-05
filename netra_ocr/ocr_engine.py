@@ -46,7 +46,7 @@ from . import structure
 
 class KhmerOCRPipeline:
     def __init__(self, detector: str = "yolo", conf: float | None = None,
-                 pad: int | None = None, decoder: str = "ar", layout: bool = False,
+                 pad: int | None = None, decoder: str = "blockwise", layout: bool = False,
                  layout_conf: float = 0.2, reconstruct: bool = False):
         """
         layout: run DocLayout-YOLO page layout analysis (titles, paragraphs,
@@ -76,7 +76,7 @@ class KhmerOCRPipeline:
 
     # ── structured documents (layout-aware, multi-page) ────────────────
     def analyze_page(self, img_bgr, page_index: int = 0, assets: AssetStore | None = None,
-                     batch_size: int = 16,
+                     batch_size: int = 4,
                      include_headers_footers: bool = True,
                      dpi: float | None = None) -> tuple[dict, list]:
         """Detect, recognize and structure one page (BGR array).
@@ -119,7 +119,7 @@ class KhmerOCRPipeline:
         blocks = structure.build_blocks(page_index, img_bgr, units, line_boxes, line_texts, whole_texts, assets)
         return page, blocks
 
-    def process_document(self, source, batch_size: int = 16,
+    def process_document(self, source, batch_size: int = 4,
                          include_headers_footers: bool = True, max_pages: int | None = None,
                          progress: Callable[[int, int], None] | None = None) -> Document:
         """Run OCR over every page of an image, multi-page TIFF or PDF.
@@ -150,7 +150,7 @@ class KhmerOCRPipeline:
         image_path: str,
         output_path: str | None = None,
         save_debug: bool = False,
-        batch_size: int = 16,
+        batch_size: int = 4,
         return_segments: bool = False,
     ):
         """Run detection + recognition on an image.
@@ -278,8 +278,8 @@ def main():
                         help="YOLO confidence threshold (default 0.25). Only applies to --detector yolo.")
     parser.add_argument("--pad",        type=int, default=None,
                         help="Pixels to pad each bbox on all sides (default 4). Only applies to --detector yolo.")
-    parser.add_argument("--decoder",    default="ar", choices=["ar", "blockwise"],
-                        help="Recognition decoder: ar (default) or blockwise (Stern et al. 2018 -- same output, usually faster).")
+    parser.add_argument("--decoder",    default="blockwise", choices=["ar", "blockwise"],
+                        help="Recognition decoder: blockwise (default; Stern et al. 2018) or ar. Same output.")
     parser.add_argument("--docx-layout", default="original", choices=["original", "reflow"],
                         help="Word output with --layout or PDF input: 'original' (default) rebuilds the "
                              "page as it looked -- fonts, sizes, colours, placement, seals and signatures; "
@@ -288,7 +288,7 @@ def main():
                         help="Original-layout Word output: name the standard Khmer fonts, Khmer OS Muol Light "
                              "for titles and Khmer OS Siemreap for the rest (default), or embed the fonts "
                              "used for measuring instead.")
-    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--batch_size", type=int, default=4)
     parser.add_argument("--debug",      action="store_true")
     args = parser.parse_args()
 
