@@ -2,8 +2,9 @@
 // (WebGPU or WebAssembly), reading the same model files as the Python package.
 //
 //   import { loadRecognizer, loadDetector } from "@netra-ai-lab/netra-ocr-web";
-//   const recognizer = await loadRecognizer("hf://Netra-Lab/Netra-OCR/recognition");
+//   const recognizer = await loadRecognizer("hf://Netra-Lab/Netra-OCR/recognition-blockwise");
 //   const { text, confidence } = await recognizer.recognize(imageElement);
+//   const results = await recognizer.batch(lineImages);   // 4 lines decoded together
 //
 //   const lines = await loadDetector("hf://Netra-Lab/Netra-OCR/lines", { device: "wasm" });
 //   const boxes = await lines.detect(imageData);

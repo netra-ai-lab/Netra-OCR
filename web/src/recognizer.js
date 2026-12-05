@@ -79,7 +79,10 @@ export function cleanText(input, maxRepeat = 3) {
   return text.replace(REPEAT_TOKEN, "$1").replace(SPACES, " ").trim();
 }
 
-// ── decoding (one line at a time) ────────────────────────────────────────────
+// ── decoding ─────────────────────────────────────────────────────────────────
+// Both decoders take a batch: cross_k/cross_v [layers, B, heads, S, head_dim]
+// with a cross_mask [B, S] (0 for real encoder positions, -Infinity for
+// padding), and return one {ids, probs} per line, like recognizer.py.
 
 function argmaxRow(data, offset, size) {
   let best = 0;
@@ -94,38 +97,46 @@ function probability(data, offset, size, token) {
   return 1 / total;
 }
 
-function int64(session, ids) {
-  return session.tensor("int64", BigInt64Array.from(ids, BigInt), [1, ids.length]);
+function int64Rows(session, rows) {
+  const width = rows[0].length;
+  return session.tensor("int64", BigInt64Array.from(rows.flat(), BigInt), [rows.length, width]);
 }
 
-/** Greedy decoding with a KV cache: each step feeds only the newest token. */
+/** Greedy decoding with a KV cache: each step feeds only the newest token. A
+ *  batch runs in lockstep; finished lines are fed (and ignored) until all end. */
 export function greedyDecoder({ layers, heads, head_dim, max_len }) {
   return {
-    async decode(step, cross, sosId, eosId) {
-      const S = cross.cross_k.dims[3];
-      const crossMask = step.tensor("float32", new Float32Array(S), [1, S]);
-      let pastK = step.tensor("float32", new Float32Array(0), [layers, 1, heads, 0, head_dim]);
+    async decode(step, crossK, crossV, crossMask, sosId, eosId) {
+      const batch = crossMask.dims[0];
+      let pastK = step.tensor("float32", new Float32Array(0), [layers, batch, heads, 0, head_dim]);
       let pastV = pastK;
-      const ids = [sosId], probs = [];
+      const ids = Array.from({ length: batch }, () => [sosId]);
+      const probs = Array.from({ length: batch }, () => []);
+      const running = new Array(batch).fill(true);
+      let last = new Array(batch).fill(sosId);
       for (let i = 0; i < max_len; i++) {
-        const out = await step.run({ tokens: int64(step, [ids.at(-1)]), past_k: pastK, past_v: pastV,
-                                     cross_k: cross.cross_k, cross_v: cross.cross_v, cross_mask: crossMask });
+        const out = await step.run({ tokens: int64Rows(step, last.map((t) => [t])), past_k: pastK, past_v: pastV,
+                                     cross_k: crossK, cross_v: crossV, cross_mask: crossMask });
         const vocab = out.logits.dims[2];
         const logits = out.logits.data;
-        const next = argmaxRow(logits, 0, vocab);
-        probs.push(probability(logits, 0, vocab, next));
+        last = last.map((_, b) => argmaxRow(logits, b * vocab, vocab));
+        for (let b = 0; b < batch; b++) {
+          if (!running[b]) continue;
+          probs[b].push(probability(logits, b * vocab, vocab, last[b]));
+          if (last[b] === eosId) running[b] = false;
+          else ids[b].push(last[b]);
+        }
         release(pastK); release(pastV);
         pastK = out.present_k; pastV = out.present_v;
-        if (next === eosId) break;
-        ids.push(next);
+        if (!running.some(Boolean)) break;
       }
       release(pastK); release(pastV);
-      return { ids, probs };
+      return ids.map((line, b) => ({ ids: line, probs: probs[b] }));
     },
   };
 }
 
-// Keep the first `length` positions (axis 3) of a [layers, 1, heads, P, head_dim] cache.
+// Keep the first `length` positions (axis 3) of a [layers, B, heads, P, head_dim] cache.
 function trimCache(session, tensor, length) {
   const [L, B, H, P, D] = tensor.dims;
   const out = new Float32Array(L * B * H * length * D);
@@ -136,45 +147,84 @@ function trimCache(session, tensor, length) {
 }
 
 /** Blockwise parallel decoding (see BlockwiseDecoder in recognizer.py): same
- *  text as greedy, several tokens per forward pass. */
+ *  text as greedy, several tokens per forward pass. A batch is decoded
+ *  together: each round every unfinished line commits the fewest tokens any
+ *  of them verified (the cache length is shared), and a line that verified
+ *  more feeds the rest again next round as known tokens. */
 export function blockwiseDecoder({ layers, heads, head_dim, max_len, block_size }) {
   const stats = { rounds: 0, tokens: 0 };
   return {
     stats,
-    async decode(step, cross, sosId, eosId) {
-      const S = cross.cross_k.dims[3];
-      const crossMask = step.tensor("float32", new Float32Array(S), [1, S]);
-      let pastK = step.tensor("float32", new Float32Array(0), [layers, 1, heads, 0, head_dim]);
+    async decode(step, crossK, crossV, crossMask, sosId, eosId) {
+      const batch = crossMask.dims[0];
+      let pastK = step.tensor("float32", new Float32Array(0), [layers, batch, heads, 0, head_dim]);
       let pastV = pastK;
-      const ids = [sosId], probs = [];
-      let proposals = [];
-      while (ids.length - 1 < max_len) {
-        proposals = proposals.slice(0, max_len - ids.length);
-        const out = await step.run({ tokens: int64(step, [ids.at(-1), ...proposals]), past_k: pastK,
-                                     past_v: pastV, cross_k: cross.cross_k, cross_v: cross.cross_v,
-                                     cross_mask: crossMask });
+      const ids = Array.from({ length: batch }, () => [sosId]);
+      const probs = Array.from({ length: batch }, () => []);
+      const known = Array.from({ length: batch }, () => []);      // verified, not committed: [token, prob]
+      const proposals = Array.from({ length: batch }, () => []);
+      const finished = new Array(batch).fill(null);
+
+      const finish = (b) => {
+        for (const [token, prob] of known[b]) {
+          if (ids[b].length - 1 >= max_len) break;
+          probs[b].push(prob);
+          if (token === eosId) break;
+          ids[b].push(token);
+        }
+        finished[b] = { ids: ids[b], probs: probs[b] };
+      };
+
+      while (finished.some((f) => f === null)) {
+        const cache = pastK.dims[3];
+        const room = max_len - cache;                 // never feed a position past max_len - 1
+        const rows = [];
+        for (let b = 0; b < batch; b++) {
+          if (finished[b]) { rows.push([eosId]); continue; }
+          proposals[b] = proposals[b].slice(0, Math.max(0, room - 1 - known[b].length));
+          rows.push([ids[b].at(-1), ...known[b].map(([t]) => t), ...proposals[b]]);
+        }
+        const width = Math.max(...rows.map((r) => r.length));
+        const padded = rows.map((r) => [...r, ...new Array(width - r.length).fill(eosId)]);
+        const out = await step.run({ tokens: int64Rows(step, padded), past_k: pastK, past_v: pastV,
+                                     cross_k: crossK, cross_v: crossV, cross_mask: crossMask });
         const vocab = out.logits.dims[2];
         const logits = out.logits.data;
-        let accepted = 0;
-        while (accepted < proposals.length && argmaxRow(logits, accepted * vocab, vocab) === proposals[accepted]) {
-          accepted++;
-        }
-        const fresh = [...proposals.slice(0, accepted), argmaxRow(logits, accepted * vocab, vocab)];
-        stats.rounds++;
-        const cacheLength = pastK.dims[3] + accepted + 1;
-        pastK = trimCache(step, out.present_k, cacheLength);
-        pastV = trimCache(step, out.present_v, cacheLength);
-        for (let i = 0; i < fresh.length; i++) {
-          probs.push(probability(logits, i * vocab, vocab, fresh[i]));
-          stats.tokens++;
-          if (fresh[i] === eosId) return { ids, probs };
-          ids.push(fresh[i]);
-          if (ids.length - 1 >= max_len) return { ids, probs };
-        }
         const n = block_size - 1;
-        proposals = Array.from(out.proposal_ids.data.subarray(accepted * n, accepted * n + n), Number);
+        const at = (b, i) => (b * width + i) * vocab;
+
+        let commit = null;
+        for (let b = 0; b < batch; b++) {
+          if (finished[b]) continue;
+          const start = known[b].length;
+          let accepted = 0;
+          while (accepted < proposals[b].length && argmaxRow(logits, at(b, start + accepted), vocab) === proposals[b][accepted]) {
+            accepted++;
+          }
+          let fresh = [...proposals[b].slice(0, accepted), argmaxRow(logits, at(b, start + accepted), vocab)];
+          if (fresh.includes(eosId)) fresh = fresh.slice(0, fresh.indexOf(eosId) + 1);
+          fresh.forEach((t, i) => known[b].push([t, probability(logits, at(b, start + i), vocab, t)]));
+          stats.rounds++;
+          stats.tokens += fresh.length;
+          const offset = (b * width + start + accepted) * n;
+          proposals[b] = Array.from(out.proposal_ids.data.subarray(offset, offset + n), Number);
+          if (known[b].some(([t]) => t === eosId) || ids[b].length - 1 + known[b].length >= max_len) {
+            finish(b);
+            continue;
+          }
+          commit = commit === null ? known[b].length : Math.min(commit, known[b].length);
+        }
+        if (commit === null) break;
+
+        for (let b = 0; b < batch; b++) {
+          if (finished[b]) continue;
+          for (const [token, prob] of known[b].slice(0, commit)) { ids[b].push(token); probs[b].push(prob); }
+          known[b] = known[b].slice(commit);
+        }
+        pastK = trimCache(step, out.present_k, cache + commit);
+        pastV = trimCache(step, out.present_v, cache + commit);
       }
-      return { ids, probs };
+      return finished;
     },
   };
 }
@@ -206,24 +256,66 @@ export async function loadRecognizer(source, { ort, device = "auto", variant, re
     decoder_step: type === "kv-cache" ? ["present_k", "present_v"] : [],
   });
 
-  async function recognize(image) {
-    const { data, dims } = chunkLine(await toPixels(image), preprocess);
-    const cross = await encoder.run({ chunks: encoder.tensor("float32", data, dims) });
-    const { ids, probs } = await decoder.decode(step, cross, vocab.sosId, vocab.eosId);
-    release(cross.cross_k);
-    release(cross.cross_v);
+  const finish = ({ ids, probs }) => {
     let text = vocab.decode(ids);
     if (cleanup) text = cleanText(text, cleanup.max_repeat ?? 3);
     return { text, confidence: probs.length ? probs.reduce((a, b) => a + b, 0) / probs.length : 0 };
+  };
+
+  async function recognize(image) {
+    const { data, dims } = chunkLine(await toPixels(image), preprocess);
+    const cross = await encoder.run({ chunks: encoder.tensor("float32", data, dims) });
+    const S = cross.cross_k.dims[3];
+    const mask = step.tensor("float32", new Float32Array(S), [1, S]);
+    const [result] = await decoder.decode(step, cross.cross_k, cross.cross_v, mask, vocab.sosId, vocab.eosId);
+    release(cross.cross_k);
+    release(cross.cross_v);
+    return finish(result);
   }
 
-  return {
-    name: model.name, device, variant, decoder,
-    recognize,
-    async batch(images) {
-      const results = [];
-      for (const image of images) results.push(await recognize(image));
-      return results;
-    },
-  };
+  // Many lines, decoded batchSize at a time (see Recognizer.batch in
+  // recognizer.py): encoded one by one in order of width, then each group's
+  // encoder outputs zero-padded to its longest line and masked.
+  async function batch(images, batchSize = 4) {
+    const chunks = [];
+    for (const image of images) chunks.push(chunkLine(await toPixels(image), preprocess));
+    const order = [...chunks.keys()].sort((a, b) => chunks[a].dims[0] - chunks[b].dims[0]);
+    const encoded = new Map();
+    for (const i of order) {
+      const out = await encoder.run({ chunks: encoder.tensor("float32", chunks[i].data, chunks[i].dims) });
+      const read = async (t) => {
+        const values = t.location === "gpu-buffer" ? await t.getData(true) : t.data;
+        return { data: values, dims: t.dims };
+      };
+      encoded.set(i, { k: await read(out.cross_k), v: await read(out.cross_v) });
+    }
+    const results = new Array(images.length);
+    for (let start = 0; start < order.length; start += batchSize) {
+      const group = order.slice(start, start + batchSize);
+      const [L, , H, , D] = encoded.get(group[0]).k.dims;
+      const longest = Math.max(...group.map((i) => encoded.get(i).k.dims[3]));
+      const B = group.length;
+      const k = new Float32Array(L * B * H * longest * D), v = new Float32Array(k.length);
+      const mask = new Float32Array(B * longest);
+      group.forEach((i, row) => {
+        const { k: ki, v: vi } = encoded.get(i);
+        const S = ki.dims[3];
+        for (let l = 0; l < L; l++) {
+          for (let h = 0; h < H; h++) {
+            const src = (l * H + h) * S * D, dst = ((l * B + row) * H + h) * longest * D;
+            k.set(ki.data.subarray(src, src + S * D), dst);
+            v.set(vi.data.subarray(src, src + S * D), dst);
+          }
+        }
+        mask.fill(-Infinity, row * longest + S, (row + 1) * longest);
+      });
+      const dims = [L, B, H, longest, D];
+      const decoded = await decoder.decode(step, step.tensor("float32", k, dims), step.tensor("float32", v, dims),
+                                           step.tensor("float32", mask, [B, longest]), vocab.sosId, vocab.eosId);
+      group.forEach((i, row) => { results[i] = finish(decoded[row]); });
+    }
+    return results;
+  }
+
+  return { name: model.name, device, variant, decoder, recognize, batch };
 }

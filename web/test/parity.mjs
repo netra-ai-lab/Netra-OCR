@@ -49,6 +49,19 @@ for (const name of ["recognition", "recognition-blockwise"]) {
   const blocks = recognizer.decoder.stats ? `, ${(recognizer.decoder.stats.tokens / recognizer.decoder.stats.rounds).toFixed(3)} tokens/pass` : "";
   report(same === fixtures.lines.length && worst < 1e-3,
     `${name}: ${same}/${fixtures.lines.length} identical text, max confidence diff ${worst.toExponential(1)}, ${ms.toFixed(1)} ms/line${blocks}`);
+
+  // batch(): lines decoded 4 at a time must give the same text
+  const batchStart = performance.now();
+  const batched = await recognizer.batch(fixtures.lines.map(pixels), 4);
+  const batchMs = (performance.now() - batchStart) / fixtures.lines.length;
+  let sameBatched = 0, worstBatched = 0;
+  batched.forEach((got, i) => {
+    const want = fixtures.lines[i][name];
+    if (got.text === want.text) sameBatched++;
+    worstBatched = Math.max(worstBatched, Math.abs(got.confidence - want.confidence));
+  });
+  report(sameBatched === fixtures.lines.length && worstBatched < 1e-3,
+    `${name} batch(4): ${sameBatched}/${fixtures.lines.length} identical text, max confidence diff ${worstBatched.toExponential(1)}, ${batchMs.toFixed(1)} ms/line`);
 }
 
 // 3. detection: every Python box found again (same class, IoU > 0.98), same count

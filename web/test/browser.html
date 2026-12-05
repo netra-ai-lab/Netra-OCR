@@ -53,6 +53,11 @@
       }
       log(`${name} [${recognizer.device}${recognizer.variant ? ", " + recognizer.variant : ""}]: ${same}/${entries.length} identical text, `
           + `max confidence diff ${worst.toExponential(1)}, ${((performance.now() - start) / entries.length).toFixed(1)} ms/line`);
+      const batchStart = performance.now();
+      const batched = await recognizer.batch(images, 4);
+      const sameBatched = batched.filter((got, i) => got.text === entries[i][name].text).length;
+      log(`${name} batch(4) [${recognizer.device}]: ${sameBatched}/${entries.length} identical text, `
+          + `${((performance.now() - batchStart) / entries.length).toFixed(1)} ms/line`);
     }
     for (const name of ["lines", "layout"]) {
       for (const variant of [undefined, "fp16"]) {
