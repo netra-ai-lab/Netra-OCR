@@ -101,12 +101,12 @@ main { flex: 1; outline: none; }
 .nav { position: sticky; top: 0; z-index: 30; background: var(--background); border-bottom: 1px solid var(--border); }
 .nav-inner { max-width: calc(var(--wide) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter);
   height: calc(var(--nav-h) - 1px); display: flex; align-items: stretch; gap: 32px; }
-.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--foreground); }
+.brand { display: inline-flex; align-items: baseline; align-self: center; gap: 8px; color: var(--foreground); }
 .brand:hover { color: var(--foreground); }
 .brand-name { font-size: 16px; font-weight: 500; letter-spacing: -.005em; white-space: nowrap; }
-/* The mark is painted through a CSS mask so it takes the brand orange. */
-.mark { display: block; height: 20px; aspect-ratio: 161.88 / 119.28; background: var(--primary);
-  -webkit-mask: url("netra-mark.svg") center / contain no-repeat; mask: url("netra-mark.svg") center / contain no-repeat; }
+/* "netra", painted through a CSS mask so it takes the brand orange. */
+.logo { display: block; flex: none; height: 18px; aspect-ratio: 424.49 / 117.57; background: var(--primary);
+  -webkit-mask: url("netra-logo.svg") center / contain no-repeat; mask: url("netra-logo.svg") center / contain no-repeat; }
 .nav-links { display: flex; align-items: stretch; gap: 24px; font-size: 14px; }
 /* The active tab is marked by a line: a line that marks state is allowed. */
 .nav-links a { display: inline-flex; align-items: center; color: var(--muted); border-bottom: 2px solid transparent;

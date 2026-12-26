@@ -1,6 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/Netra-OCR/master/assets/symbol.png" height="72" alt="Netra Lab" style="vertical-align: middle; margin-right: 24px;" />
-  <img src="https://raw.githubusercontent.com/netra-ai-lab/Netra-OCR/master/assets/wordmark-latin.png" height="56" alt="Netra" style="vertical-align: middle;" />
+  <img src="https://raw.githubusercontent.com/netra-ai-lab/Netra-OCR/master/assets/netra-logo.png" height="64" alt="Netra Lab" />
 </div>
 
 <hr>
